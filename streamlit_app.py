@@ -12,7 +12,8 @@ from supabase import Client, create_client
 
 
 TABLE_NAME = "flower_records"
-POLL_SECONDS = 5
+POLL_INTERVAL_HOURS = 24
+POLL_SECONDS = POLL_INTERVAL_HOURS * 60 * 60
 INITIAL_RECORD_LIMIT = 100
 DISPLAY_TIMEZONE = ZoneInfo("Asia/Shanghai")
 FIELDS = "id,created_at,captured_at,category,flower_name,confidence,image_path,device_id"
@@ -253,7 +254,7 @@ def render_gallery(project_url: str, api_key: str) -> None:
         last_sync = st.session_state.get("flower_last_sync")
         sync_label = last_sync.strftime("%H:%M:%S") if last_sync else "等待同步"
         st.markdown(
-            f'<div class="flower-topline">自动检查间隔 {POLL_SECONDS} 秒　·　最近同步 {sync_label}　·　当前分类 {len(visible)} 条</div>',
+            f'<div class="flower-topline">自动检查间隔 {POLL_INTERVAL_HOURS} 小时　·　最近同步 {sync_label}　·　当前分类 {len(visible)} 条</div>',
             unsafe_allow_html=True,
         )
         poll_error = st.session_state.get("flower_poll_error")
