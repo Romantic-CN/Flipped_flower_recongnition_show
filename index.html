@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16181d">
+<title>花朵识别 · 识别记录（云端）</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="dot"></span>花朵识别 · 识别记录<span class="badge">云端</span></div>
+  <div class="actions">
+    <button id="btn-refresh" class="btn">刷新</button>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-cat="ok">已识别 <em id="cnt-ok">0</em></button>
+  <button class="tab" data-cat="unknown">未识别 <em id="cnt-unknown">0</em></button>
+</nav>
+
+<div class="meta" id="meta">加载中…</div>
+
+<main id="grid" class="grid"></main>
+<div class="empty" id="empty" hidden>这个分类下还没有记录</div>
+<div class="more"><button id="btn-more" class="btn" hidden>加载更多</button></div>
+
+<div class="viewer" id="viewer" hidden>
+  <div class="viewer-top">
+    <span id="v-title">查看</span>
+    <button id="v-close" class="btn ghost">关闭 ×</button>
+  </div>
+  <div class="viewer-body" id="v-body">
+    <button class="nav prev" id="v-prev" aria-label="上一张">‹</button>
+    <img id="v-img" alt="">
+    <button class="nav next" id="v-next" aria-label="下一张">›</button>
+  </div>
+  <div class="viewer-info" id="v-info"></div>
+  <div class="hint">左右滑动 / 键盘 ← → 切换 · ESC 关闭</div>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
