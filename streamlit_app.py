@@ -12,6 +12,8 @@ from supabase import Client, create_client
 
 
 TABLE_NAME = "flower_records"
+IMAGE_BUCKET = "flower-images"
+SIGNED_URL_TTL_SECONDS = 24 * 60 * 60
 POLL_INTERVAL_HOURS = 24
 POLL_SECONDS = POLL_INTERVAL_HOURS * 60 * 60
 INITIAL_RECORD_LIMIT = 100
@@ -68,8 +70,8 @@ st.markdown(
 )
 
 
-def read_secrets() -> tuple[str, str]:
-    """Read only the public client credentials needed for an RLS-protected SELECT."""
+def read_secrets() -> tuple[str, str, str, str]:
+    """Read public database credentials and server-side Auth credentials."""
     try:
         values = st.secrets
         project_url = str(values.get("SUPABASE_URL", "")).strip()
@@ -77,14 +79,75 @@ def read_secrets() -> tuple[str, str]:
             values.get("SUPABASE_PUBLISHABLE_KEY", "")
             or values.get("SUPABASE_ANON_KEY", "")
         ).strip()
+        auth_email = str(values.get("SUPABASE_AUTH_EMAIL", "")).strip()
+        auth_password = str(values.get("SUPABASE_AUTH_PASSWORD", ""))
     except Exception:
-        return "", ""
-    return project_url, api_key
+        return "", "", "", ""
+    return project_url, api_key, auth_email, auth_password
 
 
 @st.cache_resource(show_spinner=False)
 def supabase_client(project_url: str, api_key: str) -> Client:
     return create_client(project_url, api_key)
+
+
+def image_storage_client(
+    project_url: str, api_key: str, auth_email: str, auth_password: str
+) -> Client:
+    """Keep an authenticated Storage client private to this Streamlit session."""
+    identity = (project_url, auth_email)
+    client = st.session_state.get("flower_storage_client")
+    if client is None or st.session_state.get("flower_storage_identity") != identity:
+        client = create_client(project_url, api_key)
+        client.auth.sign_in_with_password(
+            {"email": auth_email, "password": auth_password}
+        )
+        st.session_state.flower_storage_client = client
+        st.session_state.flower_storage_identity = identity
+    return client
+
+
+def create_signed_image_urls(
+    client: Client, records: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Create short-lived links in one Storage request for the visible records."""
+    paths = list(
+        dict.fromkeys(
+            str(record.get("image_path") or "").strip()
+            for record in records
+            if str(record.get("image_path") or "").strip()
+        )
+    )
+    if not paths:
+        return {}
+
+    response = client.storage.from_(IMAGE_BUCKET).create_signed_urls(
+        paths, SIGNED_URL_TTL_SECONDS
+    )
+    if isinstance(response, dict):
+        items = response.get("data") or response.get("signedURLs") or response.get("signedUrls") or []
+    else:
+        items = response
+
+    if not isinstance(items, list):
+        raise ValueError("Supabase 返回的签名图片链接格式无法识别。")
+
+    signed_urls: dict[str, str] = {}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or item.get("name") or "").strip()
+        signed_url = str(
+            item.get("signedURL")
+            or item.get("signedUrl")
+            or item.get("signed_url")
+            or ""
+        ).strip()
+        if not path and index < len(paths):
+            path = paths[index]
+        if path and signed_url:
+            signed_urls[path] = signed_url
+    return signed_urls
 
 
 def as_record_id(record: dict[str, Any]) -> int:
@@ -199,7 +262,7 @@ def load_older_records(client: Client) -> bool:
     return True
 
 
-def record_card(record: dict[str, Any]) -> None:
+def record_card(record: dict[str, Any], signed_url: str = "") -> None:
     category = record.get("category")
     recognized = category == "recognized"
     label = str(record.get("flower_name") or ("未识别" if not recognized else "花名未提供"))
@@ -208,11 +271,14 @@ def record_card(record: dict[str, Any]) -> None:
     image_path = str(record.get("image_path") or "").strip()
 
     with st.container(border=True):
-        placeholder = "照片路径已记录，Storage 图片显示待接入" if image_path else "尚未关联照片"
-        st.markdown(
-            f'<div class="photo-placeholder">{placeholder}</div>',
-            unsafe_allow_html=True,
-        )
+        if signed_url:
+            st.image(signed_url, use_container_width=True)
+        else:
+            placeholder = "私有照片暂不可读" if image_path else "尚未关联照片"
+            st.markdown(
+                f'<div class="photo-placeholder">{placeholder}</div>',
+                unsafe_allow_html=True,
+            )
         st.markdown(f"### {escape(label)}")
         st.caption(f"拍摄时间　{captured_at}")
         st.caption(f"识别置信度　{confidence}")
@@ -226,7 +292,9 @@ def record_card(record: dict[str, Any]) -> None:
         st.caption("已识别" if recognized else "未识别")
 
 
-def render_gallery(project_url: str, api_key: str) -> None:
+def render_gallery(
+    project_url: str, api_key: str, auth_email: str, auth_password: str
+) -> None:
     @st.fragment(run_every=POLL_SECONDS)
     def live_gallery() -> None:
         client = supabase_client(project_url, api_key)
@@ -251,6 +319,25 @@ def render_gallery(project_url: str, api_key: str) -> None:
         )
         category = "recognized" if chosen == "已识别" else "unknown"
         visible = [record for record in records if record.get("category") == category]
+        signed_urls: dict[str, str] = {}
+        image_access_error = ""
+        if auth_email and auth_password:
+            try:
+                storage_client = image_storage_client(
+                    project_url, api_key, auth_email, auth_password
+                )
+                signed_urls = create_signed_image_urls(storage_client, visible)
+                if any(
+                    str(record.get("image_path") or "").strip()
+                    and str(record.get("image_path") or "").strip() not in signed_urls
+                    for record in visible
+                ):
+                    image_access_error = "部分 Storage 对象无法授权读取"
+            except Exception as exc:
+                image_access_error = type(exc).__name__
+        else:
+            image_access_error = "未配置 Streamlit Supabase Auth Secrets"
+
         last_sync = st.session_state.get("flower_last_sync")
         sync_label = last_sync.strftime("%H:%M:%S") if last_sync else "等待同步"
         st.markdown(
@@ -263,13 +350,19 @@ def render_gallery(project_url: str, api_key: str) -> None:
                 "本次自动更新失败，暂时保留已有记录。请检查网络或 Supabase 权限。"
                 f"({poll_error})"
             )
+        if image_access_error and any(record.get("image_path") for record in visible):
+            st.warning(
+                "识别记录已读取，但私有照片授权读取失败。请检查 Streamlit Secrets 中的 Auth 邮箱/密码，"
+                "以及 Storage 是否允许该用户读取自己 UID 目录下的对象。"
+            )
 
         if visible:
             for start in range(0, len(visible), 4):
                 columns = st.columns(4, gap="medium")
                 for column, record in zip(columns, visible[start : start + 4]):
                     with column:
-                        record_card(record)
+                        path = str(record.get("image_path") or "").strip()
+                        record_card(record, signed_urls.get(path, ""))
         elif not first_load or records:
             st.info("这个分类下还没有记录。")
 
@@ -289,7 +382,7 @@ def render_gallery(project_url: str, api_key: str) -> None:
 st.title("花朵识别记录")
 st.caption("查看树莓派上传的识别结果。新记录会自动同步，无需手动刷新。")
 
-project_url, api_key = read_secrets()
+project_url, api_key, auth_email, auth_password = read_secrets()
 if not project_url or not api_key:
     st.error(
         "还没有配置 Supabase 连接信息。请在 Streamlit Cloud 的 App settings → Secrets "
@@ -308,7 +401,7 @@ if st.button("立即同步", type="secondary"):
     st.rerun()
 
 try:
-    render_gallery(project_url, api_key)
+    render_gallery(project_url, api_key, auth_email, auth_password)
 except Exception as exc:
     st.error(
         "连接 Supabase 失败。请检查项目 URL、publishable/anon key，以及 "
